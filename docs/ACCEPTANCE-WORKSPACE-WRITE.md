@@ -1,8 +1,10 @@
 # Acceptance Test — `workspace_write` Delegation
 
 This procedure verifies a real, authenticated cross-vendor handoff in
-`workspace_write` mode, where the worker agent actually edits files. Read-only
-handoffs are already validated; this closes the gap for write mode.
+`workspace_write` mode, where the worker agent edits files and can run
+task-authorized Git, build, test, deployment, and pull-request commands through
+Claude's non-interactive `auto` permission classifier. Read-only handoffs remain
+locked to plan mode.
 
 > Run this on a host that has authenticated `claude` and `codex` CLIs. It cannot
 > be run in a CI sandbox because it invokes the real provider CLIs.

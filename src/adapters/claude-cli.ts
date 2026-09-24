@@ -9,6 +9,31 @@ interface ClaudeJsonResult {
   total_cost_usd?: number;
 }
 
+export function claudePermissionMode(mode: AgentRunRequest["task"]["mode"]): "plan" | "auto" {
+  return mode === "read_only" ? "plan" : "auto";
+}
+
+export function claudeCliArgs(
+  mode: AgentRunRequest["task"]["mode"],
+  maxTurns = 30,
+  model?: string
+): string[] {
+  const args = [
+    "-p",
+    "--output-format",
+    "json",
+    "--no-session-persistence",
+    "--permission-mode",
+    claudePermissionMode(mode),
+    "--permission-prompts",
+    "none",
+    "--max-turns",
+    String(maxTurns)
+  ];
+  if (model) args.push("--model", model);
+  return args;
+}
+
 export function claudeFailureDetail(stdout: string, stderr: string): string {
   try {
     const parsed = JSON.parse(stdout) as ClaudeJsonResult;
@@ -56,18 +81,7 @@ export class ClaudeCliAdapter implements AgentAdapter {
   }
 
   public async run(request: AgentRunRequest): Promise<AgentRunResult> {
-    const permissionMode = request.task.mode === "read_only" ? "plan" : "acceptEdits";
-    const args = [
-      "-p",
-      "--output-format",
-      "json",
-      "--no-session-persistence",
-      "--permission-mode",
-      permissionMode,
-      "--max-turns",
-      String(this.config.maxTurns ?? 30)
-    ];
-    if (this.config.model) args.push("--model", this.config.model);
+    const args = claudeCliArgs(request.task.mode, this.config.maxTurns ?? 30, this.config.model);
 
     const completed = await runCommand({
       command: this.config.command,

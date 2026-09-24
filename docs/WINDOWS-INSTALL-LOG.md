@@ -178,3 +178,24 @@ completed through Codex with `CODEX_V020_FINAL_OK version=0.2.0`. Task
 `b19536a0-cd5b-4ad5-affd-bedbab251ee5` completed through Claude with
 `CLAUDE_V020_FINAL_OK version=0.2.0`. Neither task changed files, the queue is
 healthy with no running work, and no Claude Code or Codex CLI worker remained.
+
+## Claude non-interactive permissions — September 24, 2026
+
+Claude `workspace_write` tasks now use the CLI's `auto` permission classifier
+with interactive prompts disabled. This replaces `acceptEdits`, which allowed
+file edits but denied Git, build, push, deployment, and pull-request commands
+when no interactive approval host was present. `read_only` remains in plan
+mode.
+
+Live task `ee302cca-625c-4f4b-a116-214f704b3145` ran against a disposable
+repository and successfully created and switched to
+`claude/permission-smoke`, edited one file, ran `npm run build`, committed only
+that file as `40ac9c50cfa2708e0d42aef8b0d19a3bffecbd25`, pushed the branch to a
+local bare origin, and ran authenticated `gh auth status` without an approval
+prompt. Independent inspection verified the branch, commit, remote ref, clean
+tree, and passing build.
+
+Negative task `f21c8180-1f55-4b3e-b453-7572678901ad` requested a file creation
+and branch switch in `read_only` mode. Claude refused both; independent checks
+confirmed the file did not exist and the branch did not change. Type checking,
+59/59 tests, and the production build pass.

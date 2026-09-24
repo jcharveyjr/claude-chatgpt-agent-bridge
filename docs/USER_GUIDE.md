@@ -192,10 +192,13 @@ Never delegate a task that was itself received through the bridge. After editing
 
 - `read_only` — the worker inspects and reports only; no file or external
   changes. Use for analysis, review, planning, and research.
-- `workspace_write` — the worker may edit files inside the named workspace only.
-  It must not publish, push, send, purchase, or deploy unless the task says so
-  and the runtime independently authorizes it. Validate before first real use
-  with `docs/ACCEPTANCE-WORKSPACE-WRITE.md`.
+- `workspace_write` — the worker may edit files and run task-authorized Git,
+  build, test, deployment, and pull-request commands from the named workspace.
+  Claude uses its non-interactive `auto` permission classifier so background
+  work does not wait for an invisible approval prompt; commands the classifier
+  still considers approval-bound are denied. It must not publish, push, send,
+  purchase, or deploy unless the task explicitly says so. Validate before first
+  real use with `docs/ACCEPTANCE-WORKSPACE-WRITE.md`.
 
 ## 10. Security
 

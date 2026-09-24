@@ -10,7 +10,7 @@
 6. Use OAuth for ChatGPT Work or Claude Cowork. Treat the static token mode as a local or tightly controlled administrative option.
 7. Run the bridge under a dedicated operating-system account with access only to the required project folders.
 8. Keep `maxDelegationDepth` low. The default of two prevents uncontrolled cross-agent loops.
-9. Start with `read_only`; use `workspace_write` only when the peer must edit files.
+9. Start with `read_only`; use `workspace_write` only when the peer must edit files or run task-authorized Git, build, test, deployment, or pull-request commands. Claude runs these tasks with its non-interactive `auto` permission classifier; commands that still require an interactive approval are denied.
 10. Review queued and completed tasks because task text and results may contain sensitive project information.
 
 ## OAuth Mode
