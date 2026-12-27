@@ -1,5 +1,6 @@
 import { DEFAULT_WORKSPACE_POLICY, PUBLISH_COMMANDS } from "../config.js";
 import type { AgentConfig, WorkspacePolicy } from "../config.js";
+import { AgentRunError } from "../types.js";
 import type {
   AgentAdapter,
   AgentRunRequest,
@@ -76,6 +77,21 @@ export function claudeCliArgs(
   return args;
 }
 
+/** Denied tool calls from a Claude JSON result; empty when stdout is not a result object. */
+export function claudeDeniedToolCalls(stdout: string): { tool: string; input: string }[] {
+  let parsed: ClaudeJsonResult;
+  try {
+    parsed = JSON.parse(stdout) as ClaudeJsonResult;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed?.permission_denials)) return [];
+  return parsed.permission_denials.slice(0, 50).map((denial) => ({
+    tool: String(denial?.tool_name ?? "unknown"),
+    input: JSON.stringify(denial?.tool_input ?? null).slice(0, 300)
+  }));
+}
+
 export function claudeFailureDetail(stdout: string, stderr: string): string {
   try {
     const parsed = JSON.parse(stdout) as ClaudeJsonResult;
@@ -144,8 +160,9 @@ export class ClaudeCliAdapter implements AgentAdapter {
       env: workerEnvironment("claude")
     });
     if (completed.exitCode !== 0) {
-      throw new Error(
-        `Claude Code exited with ${completed.exitCode}: ${claudeFailureDetail(completed.stdout, completed.stderr)}`
+      throw new AgentRunError(
+        `Claude Code exited with ${completed.exitCode}: ${claudeFailureDetail(completed.stdout, completed.stderr)}`,
+        claudeDeniedToolCalls(completed.stdout)
       );
     }
 
@@ -155,11 +172,10 @@ export class ClaudeCliAdapter implements AgentAdapter {
     } catch {
       throw new Error(`Claude Code returned invalid JSON: ${completed.stdout.slice(0, 500)}`);
     }
-    if (parsed.is_error) throw new Error(parsed.result ?? "Claude Code reported an error.");
-    const deniedToolCalls = (parsed.permission_denials ?? []).slice(0, 50).map((denial) => ({
-      tool: String(denial.tool_name ?? "unknown"),
-      input: JSON.stringify(denial.tool_input ?? null).slice(0, 300)
-    }));
+    const deniedToolCalls = claudeDeniedToolCalls(completed.stdout);
+    if (parsed.is_error) {
+      throw new AgentRunError(parsed.result ?? "Claude Code reported an error.", deniedToolCalls);
+    }
     return {
       ...(deniedToolCalls.length > 0 ? { deniedToolCalls } : {}),
       output: parsed.result?.trim() || "Claude Code completed without a text result.",

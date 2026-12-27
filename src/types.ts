@@ -40,6 +40,17 @@ export interface TaskAudit {
   deniedToolCalls?: { tool: string; input: string }[];
 }
 
+/** An adapter failure that still carries what the worker tried before it failed. */
+export class AgentRunError extends Error {
+  public constructor(
+    message: string,
+    public readonly deniedToolCalls: { tool: string; input: string }[] = []
+  ) {
+    super(message);
+    this.name = "AgentRunError";
+  }
+}
+
 export interface BridgeTask {
   id: string;
   targetAgent: AgentName;

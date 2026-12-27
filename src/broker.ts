@@ -5,6 +5,7 @@ import { workspacePolicy, type BridgeConfig } from "./config.js";
 import { buildDelegationPrompt } from "./prompt.js";
 import { BRIDGE_VERSION, fingerprintPath, type InstanceMetadata } from "./instance.js";
 import { TaskStore } from "./store.js";
+import { AgentRunError } from "./types.js";
 import type {
   AgentAdapter,
   AgentName,
@@ -212,6 +213,9 @@ export class AgentBridgeBroker {
         task.status = "failed";
         task.completedAt = new Date().toISOString();
         task.error = error instanceof Error ? error.message : String(error);
+        if (error instanceof AgentRunError && error.deniedToolCalls.length > 0 && task.audit) {
+          task.audit.deniedToolCalls = error.deniedToolCalls;
+        }
       });
     } finally {
       this.abortControllers.delete(started.id);

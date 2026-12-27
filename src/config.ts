@@ -22,11 +22,15 @@ export const PUBLISH_COMMANDS = [
   "gh pr create",
   "gh pr merge",
   "gh release",
+  "gh workflow run",
   "gh api",
   "npm publish",
   "fly deploy",
   "vercel",
-  "netlify deploy"
+  "netlify deploy",
+  "docker push",
+  "cargo publish",
+  "twine upload"
 ] as const;
 export type PublishCommand = (typeof PUBLISH_COMMANDS)[number];
 

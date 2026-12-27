@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   claudeCliArgs,
+  claudeDeniedToolCalls,
   claudeDisallowedTools,
   claudeFailureDetail,
   claudePermissionAudit,
@@ -27,11 +28,15 @@ const ALL_DENIED = [
   "Bash(gh pr create:*)",
   "Bash(gh pr merge:*)",
   "Bash(gh release:*)",
+  "Bash(gh workflow run:*)",
   "Bash(gh api:*)",
   "Bash(npm publish:*)",
   "Bash(fly deploy:*)",
   "Bash(vercel:*)",
-  "Bash(netlify deploy:*)"
+  "Bash(netlify deploy:*)",
+  "Bash(docker push:*)",
+  "Bash(cargo publish:*)",
+  "Bash(twine upload:*)"
 ];
 
 test("Claude keeps read-only tasks in plan mode, whatever the workspace policy", () => {
@@ -89,6 +94,31 @@ test("allowPublish removes only the named rule", () => {
   assert.deepEqual(denied, ALL_DENIED.filter((rule) => rule !== "Bash(git push:*)" && rule !== "Bash(gh pr create:*)"));
   assert.ok(denied.includes("Bash(gh pr merge:*)"));
   assert.ok(denied.includes("Bash(npm publish:*)"));
+});
+
+test("the deny list covers gh workflow run, docker push, cargo publish and twine upload", () => {
+  const denied = claudeDisallowedTools("workspace_write", OPT_IN);
+  for (const rule of [
+    "Bash(gh workflow run:*)",
+    "Bash(docker push:*)",
+    "Bash(cargo publish:*)",
+    "Bash(twine upload:*)"
+  ]) {
+    assert.ok(denied.includes(rule), rule);
+  }
+});
+
+test("claudeDeniedToolCalls reads denials from a result and ignores non-JSON", () => {
+  const stdout = JSON.stringify({
+    is_error: true,
+    result: "max turns",
+    permission_denials: [{ tool_name: "Bash", tool_input: { command: "git push origin HEAD" } }]
+  });
+  assert.deepEqual(claudeDeniedToolCalls(stdout), [
+    { tool: "Bash", input: '{"command":"git push origin HEAD"}' }
+  ]);
+  assert.deepEqual(claudeDeniedToolCalls("not json"), []);
+  assert.deepEqual(claudeDeniedToolCalls(JSON.stringify({ result: "ok" })), []);
 });
 
 test("audit record reports mode, allowed publish and deny list", () => {
