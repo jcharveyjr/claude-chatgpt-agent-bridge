@@ -55,7 +55,7 @@ if ($Step -eq 'prepare') {
   $config = @{
     dataDirectory    = (Join-Path $Root '.agent-bridge')
     defaultWorkspace = 'accept'
-    workspaces       = @{ accept = $repoDir }
+    workspaces       = @{ accept = @{ path = $repoDir; allowCommands = $true } }
     http             = @{ host = '127.0.0.1'; port = $Port; allowedOrigins = @('https://chatgpt.com', 'https://claude.ai') }
   }
   # Write without a BOM; Node's JSON.parse rejects a UTF-8 BOM.

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { claudeCliArgs, claudeFailureDetail, claudePermissionMode } from "../src/adapters/claude-cli.js";
+import {
+  claudeCliArgs,
+  claudeDisallowedTools,
+  claudeFailureDetail,
+  claudePermissionAudit,
+  claudePermissionMode
+} from "../src/adapters/claude-cli.js";
+import type { WorkspacePolicy } from "../src/config.js";
 
 test("claudeFailureDetail reads JSON provider errors from stdout", () => {
   const stdout = JSON.stringify({ is_error: true, result: "Monthly spend limit reached" });
@@ -14,16 +21,49 @@ test("claudeFailureDetail falls back to stderr and then raw stdout", () => {
   assert.equal(claudeFailureDetail("", ""), "no error detail returned");
 });
 
-test("Claude keeps read-only tasks in plan mode", () => {
+const OPT_IN: WorkspacePolicy = { allowCommands: true, allowPublish: [] };
+const ALL_DENIED = [
+  "Bash(git push:*)",
+  "Bash(gh pr create:*)",
+  "Bash(gh pr merge:*)",
+  "Bash(gh release:*)",
+  "Bash(gh api:*)",
+  "Bash(npm publish:*)",
+  "Bash(fly deploy:*)",
+  "Bash(vercel:*)",
+  "Bash(netlify deploy:*)"
+];
+
+test("Claude keeps read-only tasks in plan mode, whatever the workspace policy", () => {
   assert.equal(claudePermissionMode("read_only"), "plan");
+  assert.equal(claudePermissionMode("read_only", OPT_IN), "plan");
+  assert.deepEqual(claudeDisallowedTools("read_only", OPT_IN), []);
+  assert.ok(!claudeCliArgs("read_only", 5, undefined, OPT_IN).includes("--disallowedTools"));
 });
 
-test("Claude runs workspace-write tasks with the non-interactive auto classifier", () => {
-  assert.equal(claudePermissionMode("workspace_write"), "auto");
+test("default workspace_write is acceptEdits with no auto and no deny list", () => {
+  assert.equal(claudePermissionMode("workspace_write"), "acceptEdits");
+  const args = claudeCliArgs("workspace_write", 12, "sonnet");
+  assert.deepEqual(args, [
+    "-p",
+    "--output-format",
+    "json",
+    "--no-session-persistence",
+    "--permission-mode",
+    "acceptEdits",
+    "--permission-prompts",
+    "none",
+    "--max-turns",
+    "12",
+    "--model",
+    "sonnet"
+  ]);
+  assert.ok(!args.includes("auto"));
 });
 
-test("Claude disables invisible approval prompts for background workspace-write tasks", () => {
-  assert.deepEqual(claudeCliArgs("workspace_write", 12, "sonnet"), [
+test("an opted-in workspace runs auto with every publish command denied, one argv element each", () => {
+  assert.equal(claudePermissionMode("workspace_write", OPT_IN), "auto");
+  assert.deepEqual(claudeCliArgs("workspace_write", 12, "sonnet", OPT_IN), [
     "-p",
     "--output-format",
     "json",
@@ -32,9 +72,34 @@ test("Claude disables invisible approval prompts for background workspace-write 
     "auto",
     "--permission-prompts",
     "none",
+    "--disallowedTools",
+    ...ALL_DENIED,
     "--max-turns",
     "12",
     "--model",
     "sonnet"
   ]);
+});
+
+test("allowPublish removes only the named rule", () => {
+  const denied = claudeDisallowedTools("workspace_write", {
+    allowCommands: true,
+    allowPublish: ["git push", "gh pr create"]
+  });
+  assert.deepEqual(denied, ALL_DENIED.filter((rule) => rule !== "Bash(git push:*)" && rule !== "Bash(gh pr create:*)"));
+  assert.ok(denied.includes("Bash(gh pr merge:*)"));
+  assert.ok(denied.includes("Bash(npm publish:*)"));
+});
+
+test("audit record reports mode, allowed publish and deny list", () => {
+  assert.deepEqual(claudePermissionAudit("workspace_write"), {
+    permissionMode: "acceptEdits",
+    allowCommands: false,
+    allowedPublish: [],
+    disallowedTools: []
+  });
+  const audit = claudePermissionAudit("workspace_write", { allowCommands: true, allowPublish: ["git push"] });
+  assert.equal(audit.permissionMode, "auto");
+  assert.deepEqual(audit.allowedPublish, ["git push"]);
+  assert.equal(audit.disallowedTools.length, ALL_DENIED.length - 1);
 });

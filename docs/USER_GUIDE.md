@@ -192,13 +192,39 @@ Never delegate a task that was itself received through the bridge. After editing
 
 - `read_only` — the worker inspects and reports only; no file or external
   changes. Use for analysis, review, planning, and research.
-- `workspace_write` — the worker may edit files and run task-authorized Git,
-  build, test, deployment, and pull-request commands from the named workspace.
-  Claude uses its non-interactive `auto` permission classifier so background
-  work does not wait for an invisible approval prompt; commands the classifier
-  still considers approval-bound are denied. It must not publish, push, send,
-  purchase, or deploy unless the task explicitly says so. Validate before first
-  real use with `docs/ACCEPTANCE-WORKSPACE-WRITE.md`.
+- `workspace_write` — the worker may edit files in the named workspace. By
+  default Claude runs this in `acceptEdits`: edits are allowed and shell
+  commands are denied (nothing waits on an invisible approval prompt).
+
+### Letting a workspace run commands (opt-in)
+
+A workspace entry is either a path string (commands off) or an object:
+
+```json
+{
+  "workspaces": {
+    "bridge": ".",
+    "my-app": {
+      "path": "/path/to/my-app",
+      "allowCommands": true,
+      "allowPublish": []
+    }
+  }
+}
+```
+
+- `allowCommands: true` runs Claude in its non-interactive `auto` mode for that
+  workspace, so it can run Git, build and test commands.
+- Publish commands stay denied even then: `git push`, `gh pr create`,
+  `gh pr merge`, `gh release`, `gh api`, `npm publish`, `fly deploy`, `vercel`,
+  `netlify deploy`. To allow one for this workspace, list it in `allowPublish`
+  (for example `["git push", "gh pr create"]`). Only those names are accepted.
+- Unknown keys, unknown `allowPublish` values, or `allowPublish` without
+  `allowCommands` stop the broker from loading the config.
+- Each task record shows what was in force (`audit`: mode, allowed publish
+  commands, deny list, denied tool calls) next to the task text.
+
+Validate before first real use with `docs/ACCEPTANCE-WORKSPACE-WRITE.md`.
 
 ## 10. Security
 

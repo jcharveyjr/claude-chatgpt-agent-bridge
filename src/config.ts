@@ -13,6 +13,36 @@ export interface AgentConfig {
   model?: string;
 }
 
+/**
+ * Publish-class commands a command-enabled workspace may re-allow one by one.
+ * Anything not in this list cannot be allowed through config.
+ */
+export const PUBLISH_COMMANDS = [
+  "git push",
+  "gh pr create",
+  "gh pr merge",
+  "gh release",
+  "gh api",
+  "npm publish",
+  "fly deploy",
+  "vercel",
+  "netlify deploy"
+] as const;
+export type PublishCommand = (typeof PUBLISH_COMMANDS)[number];
+
+export interface WorkspacePolicy {
+  /** When false (default) workspace_write runs in acceptEdits: file edits only, shell commands denied. */
+  allowCommands: boolean;
+  /** Publish-class commands removed from the deny list for this workspace. */
+  allowPublish: PublishCommand[];
+}
+
+export const DEFAULT_WORKSPACE_POLICY: WorkspacePolicy = { allowCommands: false, allowPublish: [] };
+
+export type RawWorkspaceEntry =
+  | string
+  | { path: string; allowCommands?: boolean; allowPublish?: string[] };
+
 export interface BridgeConfig {
   configPath: string;
   projectRoot: string;
@@ -27,6 +57,8 @@ export interface BridgeConfig {
     maxLogFiles: number;
   };
   workspaces: Record<string, string>;
+  /** Per-workspace command policy, keyed like `workspaces`. Look up with workspacePolicy(). */
+  workspacePolicies: Record<string, WorkspacePolicy>;
   agents: Record<AgentName, AgentConfig>;
   http: {
     host: string;
@@ -48,7 +80,7 @@ interface RawBridgeConfig {
   maxDelegationDepth?: number;
   maxTaskCharacters?: number;
   retention?: Partial<BridgeConfig["retention"]>;
-  workspaces?: Record<string, string>;
+  workspaces?: Record<string, RawWorkspaceEntry>;
   agents?: Partial<Record<AgentName, Partial<AgentConfig>>>;
   http?: Partial<BridgeConfig["http"]>;
 }
@@ -72,6 +104,55 @@ const defaultAgents: Record<AgentName, AgentConfig> = {
   }
 };
 
+const WORKSPACE_ENTRY_KEYS = new Set(["path", "allowCommands", "allowPublish"]);
+
+function parseWorkspaceEntry(
+  name: string,
+  entry: unknown
+): { path: string; policy: WorkspacePolicy } {
+  if (typeof entry === "string") {
+    return { path: entry, policy: { ...DEFAULT_WORKSPACE_POLICY, allowPublish: [] } };
+  }
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    throw new Error(`workspace '${name}' must be a path string or an object with a path`);
+  }
+  const record = entry as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!WORKSPACE_ENTRY_KEYS.has(key)) {
+      throw new Error(`workspace '${name}' has unknown key '${key}'`);
+    }
+  }
+  if (typeof record.path !== "string" || !record.path) {
+    throw new Error(`workspace '${name}' needs a non-empty string path`);
+  }
+  if (record.allowCommands !== undefined && typeof record.allowCommands !== "boolean") {
+    throw new Error(`workspace '${name}' allowCommands must be true or false`);
+  }
+  const allowCommands = record.allowCommands === true;
+  let allowPublish: PublishCommand[] = [];
+  if (record.allowPublish !== undefined) {
+    if (!Array.isArray(record.allowPublish)) {
+      throw new Error(`workspace '${name}' allowPublish must be an array`);
+    }
+    for (const value of record.allowPublish) {
+      if (typeof value !== "string" || !(PUBLISH_COMMANDS as readonly string[]).includes(value)) {
+        throw new Error(
+          `workspace '${name}' allowPublish value ${JSON.stringify(value)} is not allowed. Allowed: ${PUBLISH_COMMANDS.join(", ")}`
+        );
+      }
+    }
+    allowPublish = [...new Set(record.allowPublish as PublishCommand[])];
+    if (allowPublish.length > 0 && !allowCommands) {
+      throw new Error(`workspace '${name}' allowPublish requires allowCommands: true`);
+    }
+  }
+  return { path: record.path, policy: { allowCommands, allowPublish } };
+}
+
+export function workspacePolicy(config: Pick<BridgeConfig, "workspacePolicies">, name: string): WorkspacePolicy {
+  return config.workspacePolicies[name] ?? DEFAULT_WORKSPACE_POLICY;
+}
+
 async function fileExists(path: string): Promise<boolean> {
   try {
     await access(path, constants.R_OK);
@@ -91,11 +172,17 @@ export async function loadConfig(explicitPath?: string): Promise<BridgeConfig> {
   const projectRoot = hasConfig ? dirname(absolutePath) : fallbackProjectRoot;
 
   const rawWorkspaces = raw.workspaces ?? { bridge: "." };
-  const workspaces = Object.fromEntries(
-    Object.entries(rawWorkspaces).map(([name, path]) => [
+  const parsedWorkspaces = Object.entries(rawWorkspaces).map(
+    ([name, entry]) => [name, parseWorkspaceEntry(name, entry)] as const
+  );
+  const workspaces: Record<string, string> = Object.fromEntries(
+    parsedWorkspaces.map(([name, { path }]) => [
       name,
       isAbsolute(path) ? resolve(path) : resolve(projectRoot, path)
     ])
+  );
+  const workspacePolicies: Record<string, WorkspacePolicy> = Object.fromEntries(
+    parsedWorkspaces.map(([name, { policy }]) => [name, policy])
   );
 
   const defaultWorkspace = raw.defaultWorkspace ?? Object.keys(workspaces)[0] ?? "bridge";
@@ -146,6 +233,7 @@ export async function loadConfig(explicitPath?: string): Promise<BridgeConfig> {
       maxLogFiles: raw.retention?.maxLogFiles ?? 5
     },
     workspaces,
+    workspacePolicies,
     agents,
     http: {
       host,

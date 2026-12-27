@@ -10,8 +10,9 @@
 6. Use OAuth for ChatGPT Work or Claude Cowork. Treat the static token mode as a local or tightly controlled administrative option.
 7. Run the bridge under a dedicated operating-system account with access only to the required project folders.
 8. Keep `maxDelegationDepth` low. The default of two prevents uncontrolled cross-agent loops.
-9. Start with `read_only`; use `workspace_write` only when the peer must edit files or run task-authorized Git, build, test, deployment, or pull-request commands. Claude runs these tasks with its non-interactive `auto` permission classifier; commands that still require an interactive approval are denied.
-10. Review queued and completed tasks because task text and results may contain sensitive project information.
+9. Start with `read_only`; use `workspace_write` only when the peer must edit files or run task-authorized Git, build, test, deployment, or pull-request commands. Claude runs `workspace_write` tasks in `acceptEdits` by default: file edits are allowed and shell commands are denied. A workspace must opt in with `"allowCommands": true` before Claude runs it with the non-interactive `auto` classifier. The classifier trusts the delegated task text, so a prompt-injected peer could ask for a push or deploy and have it treated as the user's own request. For that reason an opted-in workspace always denies publish commands (`git push`, `gh pr create`, `gh pr merge`, `gh release`, `gh api`, `npm publish`, `fly deploy`, `vercel`, `netlify deploy`) through `--disallowedTools`, unless that workspace lists the command in `allowPublish`. Enable commands only on workspaces you would let an injected peer build and test in, and add `allowPublish` entries one at a time.
+10. Each task record stores the delegated task text and an `audit` block: the permission mode, whether commands were allowed, the allowed publish commands, the deny list, and any tool calls the worker attempted that were denied. Claude's JSON result lists denied calls only, not every allowed call, so a push you allowed through `allowPublish` is visible as a permission entry plus the task text, not as a tool-call log.
+11. Review queued and completed tasks because task text and results may contain sensitive project information.
 
 ## OAuth Mode
 

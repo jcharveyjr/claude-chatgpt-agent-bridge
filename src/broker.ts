@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
-import type { BridgeConfig } from "./config.js";
+import { workspacePolicy, type BridgeConfig } from "./config.js";
 import { buildDelegationPrompt } from "./prompt.js";
 import { BRIDGE_VERSION, fingerprintPath, type InstanceMetadata } from "./instance.js";
 import { TaskStore } from "./store.js";
 import type {
   AgentAdapter,
   AgentName,
+  AgentRunRequest,
   BridgeTask,
   DelegatedTaskInput,
   TaskStatus
@@ -173,8 +174,18 @@ export class AgentBridgeBroker {
   private async execute(queued: BridgeTask): Promise<void> {
     const controller = new AbortController();
     this.abortControllers.set(queued.id, controller);
+    const workspacePath = this.config.workspaces[queued.workspace]!;
+    const request = (task: BridgeTask, signal: AbortSignal): AgentRunRequest => ({
+      task,
+      workspacePath,
+      workspacePolicy: workspacePolicy(this.config, task.workspace),
+      prompt: buildDelegationPrompt(task),
+      signal
+    });
+    const audit = this.adapters[queued.targetAgent].permissionAudit?.(request(queued, controller.signal));
     const started = await this.store.update(queued.id, (task) => {
       if (task.status !== "queued") return;
+      if (audit) task.audit = audit;
       task.status = "running";
       task.startedAt = new Date().toISOString();
       delete task.error;
@@ -182,17 +193,13 @@ export class AgentBridgeBroker {
     if (!started || started.status !== "running") return;
 
     try {
-      const result = await this.adapters[started.targetAgent].run({
-        task: started,
-        workspacePath: this.config.workspaces[started.workspace]!,
-        prompt: buildDelegationPrompt(started),
-        signal: controller.signal
-      });
+      const result = await this.adapters[started.targetAgent].run(request(started, controller.signal));
       await this.store.update(started.id, (task) => {
         if (task.status === "cancelled") return;
         task.status = "completed";
         task.completedAt = new Date().toISOString();
         task.result = result.output;
+        if (result.deniedToolCalls && task.audit) task.audit.deniedToolCalls = result.deniedToolCalls;
         if (result.metadata) {
           for (const [key, value] of Object.entries(result.metadata)) {
             task.metadata[`worker.${key}`] = String(value);
