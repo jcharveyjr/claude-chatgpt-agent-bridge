@@ -1,3 +1,5 @@
+import type { WorkspacePolicy } from "./config.js";
+
 export const AGENT_NAMES = ["claude", "codex"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 
@@ -28,6 +30,27 @@ export interface DelegatedTaskInput {
   metadata?: Record<string, string>;
 }
 
+/** What the worker was allowed to do, recorded so a push or deploy shows up in queue review. */
+export interface TaskAudit {
+  permissionMode: string;
+  allowCommands: boolean;
+  allowedPublish: string[];
+  disallowedTools: string[];
+  /** Tool calls the worker attempted that were denied (the JSON result lists denials only, not allowed calls). */
+  deniedToolCalls?: { tool: string; input: string }[];
+}
+
+/** An adapter failure that still carries what the worker tried before it failed. */
+export class AgentRunError extends Error {
+  public constructor(
+    message: string,
+    public readonly deniedToolCalls: { tool: string; input: string }[] = []
+  ) {
+    super(message);
+    this.name = "AgentRunError";
+  }
+}
+
 export interface BridgeTask {
   id: string;
   targetAgent: AgentName;
@@ -46,12 +69,14 @@ export interface BridgeTask {
   completedAt?: string;
   result?: string;
   error?: string;
+  audit?: TaskAudit;
   metadata: Record<string, string>;
 }
 
 export interface AgentRunRequest {
   task: BridgeTask;
   workspacePath: string;
+  workspacePolicy?: WorkspacePolicy;
   prompt: string;
   signal: AbortSignal;
 }
@@ -59,6 +84,7 @@ export interface AgentRunRequest {
 export interface AgentRunResult {
   output: string;
   metadata?: Record<string, string | number | boolean>;
+  deniedToolCalls?: { tool: string; input: string }[];
 }
 
 export interface WorkerAvailability {
@@ -73,5 +99,7 @@ export interface AgentAdapter {
   readonly name: AgentName;
   readonly kind: string;
   isAvailable(): Promise<WorkerAvailability>;
+  /** Optional: what permissions this adapter will give the worker for this request. */
+  permissionAudit?(request: AgentRunRequest): TaskAudit;
   run(request: AgentRunRequest): Promise<AgentRunResult>;
 }

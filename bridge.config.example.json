@@ -10,7 +10,7 @@
     "maxLogFiles": 5
   },
   "workspaces": {
-    "bridge": "."
+    "bridge": { "path": ".", "allowCommands": false, "allowPublish": [] }
   },
   "agents": {
     "claude": {

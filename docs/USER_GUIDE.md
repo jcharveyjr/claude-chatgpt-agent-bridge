@@ -192,10 +192,47 @@ Never delegate a task that was itself received through the bridge. After editing
 
 - `read_only` — the worker inspects and reports only; no file or external
   changes. Use for analysis, review, planning, and research.
-- `workspace_write` — the worker may edit files inside the named workspace only.
-  It must not publish, push, send, purchase, or deploy unless the task says so
-  and the runtime independently authorizes it. Validate before first real use
-  with `docs/ACCEPTANCE-WORKSPACE-WRITE.md`.
+- `workspace_write` — the worker may edit files in the named workspace. By
+  default Claude runs this in `acceptEdits`: edits are allowed and shell
+  commands are denied (nothing waits on an invisible approval prompt). The
+  Codex worker uses its own `workspace-write` sandbox instead (see below).
+
+### Letting a workspace run commands (opt-in)
+
+A workspace entry is either a path string (commands off) or an object:
+
+```json
+{
+  "workspaces": {
+    "bridge": ".",
+    "my-app": {
+      "path": "/path/to/my-app",
+      "allowCommands": true,
+      "allowPublish": []
+    }
+  }
+}
+```
+
+- `allowCommands: true` runs Claude in its non-interactive `auto` mode for that
+  workspace, so it can run Git, build and test commands.
+- Publish command prefixes are denied even then: `git push`, `gh pr create`,
+  `gh pr merge`, `gh release`, `gh workflow run`, `gh api`, `npm publish`,
+  `fly deploy`, `vercel`, `netlify deploy`, `docker push`, `cargo publish`,
+  `twine upload`. To allow one for this workspace, list it in `allowPublish`
+  (for example `["git push", "gh pr create"]`). Only those names are accepted.
+- The deny list matches command prefixes. It is not a sandbox: other forms such
+  as `git -C . push`, a script that pushes, or `curl` to a provider API can get
+  through, so enable commands only on workspaces where that is acceptable.
+- This opt-in and the deny list apply to the Claude worker. The Codex worker
+  runs `workspace_write` with its own `--sandbox workspace-write`, which can run
+  commands inside that sandbox; the bridge adds no deny list there.
+- Unknown keys, unknown `allowPublish` values, or `allowPublish` without
+  `allowCommands` stop the broker from loading the config.
+- Each task record shows what was in force (`audit`: mode, allowed publish
+  commands, deny list, denied tool calls) next to the task text.
+
+Validate before first real use with `docs/ACCEPTANCE-WORKSPACE-WRITE.md`.
 
 ## 10. Security
 

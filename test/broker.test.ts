@@ -4,6 +4,7 @@ import test from "node:test";
 import { MockAdapter } from "../src/adapters/mock.js";
 import { AgentBridgeBroker } from "../src/broker.js";
 import { TaskStore } from "../src/store.js";
+import { AgentRunError } from "../src/types.js";
 import { testConfig } from "./helpers.js";
 
 test("broker delegates to a peer and records its result", async () => {
@@ -168,4 +169,64 @@ test("broker handles a burst of concurrent delegations", async () => {
   const statuses = await Promise.all(queued.map((item) => broker.get(item.id)));
   assert.equal(statuses.length, 20);
   assert.ok(statuses.every((item) => item?.status === "completed"));
+});
+
+test("broker records the permission audit and denied tool calls on the task", async () => {
+  const config = await testConfig();
+  config.workspacePolicies.test = { allowCommands: true, allowPublish: ["gh pr create"] };
+  const store = new TaskStore(join(config.dataDirectory, "tasks.json"));
+  const seen: unknown[] = [];
+  const claude = new MockAdapter("claude", async (request) => {
+    seen.push(request.workspacePolicy);
+    return { output: "ok", deniedToolCalls: [{ tool: "Bash", input: '{"command":"git push"}' }] };
+  });
+  (claude as unknown as { permissionAudit: unknown }).permissionAudit = () => ({
+    permissionMode: "auto",
+    allowCommands: true,
+    allowedPublish: ["gh pr create"],
+    disallowedTools: ["Bash(git push:*)"]
+  });
+  const broker = new AgentBridgeBroker(config, store, { claude, codex: new MockAdapter("codex") });
+  await broker.initialize();
+  const queued = await broker.delegate({
+    targetAgent: "claude",
+    sourceAgent: "codex",
+    task: "fix the typo",
+    mode: "workspace_write"
+  });
+  await broker.waitForIdle();
+  const done = await broker.get(queued.id);
+  assert.equal(done?.task, "fix the typo");
+  assert.equal(done?.audit?.permissionMode, "auto");
+  assert.deepEqual(done?.audit?.allowedPublish, ["gh pr create"]);
+  assert.deepEqual(done?.audit?.deniedToolCalls, [{ tool: "Bash", input: '{"command":"git push"}' }]);
+  assert.deepEqual(seen[0], { allowCommands: true, allowPublish: ["gh pr create"] });
+});
+
+test("broker keeps denied tool calls on a failed task", async () => {
+  const config = await testConfig();
+  config.workspacePolicies.test = { allowCommands: true, allowPublish: [] };
+  const store = new TaskStore(join(config.dataDirectory, "tasks.json"));
+  const claude = new MockAdapter("claude", async () => {
+    throw new AgentRunError("Reached max turns", [{ tool: "Bash", input: '{"command":"git push"}' }]);
+  });
+  (claude as unknown as { permissionAudit: unknown }).permissionAudit = () => ({
+    permissionMode: "auto",
+    allowCommands: true,
+    allowedPublish: [],
+    disallowedTools: ["Bash(git push:*)"]
+  });
+  const broker = new AgentBridgeBroker(config, store, { claude, codex: new MockAdapter("codex") });
+  await broker.initialize();
+  const queued = await broker.delegate({
+    targetAgent: "claude",
+    sourceAgent: "codex",
+    task: "keep pushing",
+    mode: "workspace_write"
+  });
+  await broker.waitForIdle();
+  const failed = await broker.get(queued.id);
+  assert.equal(failed?.status, "failed");
+  assert.equal(failed?.error, "Reached max turns");
+  assert.deepEqual(failed?.audit?.deniedToolCalls, [{ tool: "Bash", input: '{"command":"git push"}' }]);
 });

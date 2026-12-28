@@ -21,6 +21,7 @@ export async function testConfig(overrides: Partial<BridgeConfig> = {}): Promise
       maxLogFiles: 5
     },
     workspaces: { test: workspace },
+    workspacePolicies: { test: { allowCommands: false, allowPublish: [] } },
     agents: {
       claude: {
         adapter: "mock",

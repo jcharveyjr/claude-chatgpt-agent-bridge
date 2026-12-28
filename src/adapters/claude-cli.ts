@@ -1,5 +1,13 @@
-import type { AgentConfig } from "../config.js";
-import type { AgentAdapter, AgentRunRequest, AgentRunResult, WorkerAvailability } from "../types.js";
+import { DEFAULT_WORKSPACE_POLICY, PUBLISH_COMMANDS } from "../config.js";
+import type { AgentConfig, WorkspacePolicy } from "../config.js";
+import { AgentRunError } from "../types.js";
+import type {
+  AgentAdapter,
+  AgentRunRequest,
+  AgentRunResult,
+  TaskAudit,
+  WorkerAvailability
+} from "../types.js";
 import { findCommand, runCommand, workerEnvironment } from "./command.js";
 
 interface ClaudeJsonResult {
@@ -7,6 +15,81 @@ interface ClaudeJsonResult {
   is_error?: boolean;
   session_id?: string;
   total_cost_usd?: number;
+  permission_denials?: { tool_name?: string; tool_input?: unknown }[];
+}
+
+export type ClaudePermissionMode = "plan" | "acceptEdits" | "auto";
+
+/** read_only is always plan. workspace_write is acceptEdits unless the workspace opted in to commands. */
+export function claudePermissionMode(
+  mode: AgentRunRequest["task"]["mode"],
+  policy: WorkspacePolicy = DEFAULT_WORKSPACE_POLICY
+): ClaudePermissionMode {
+  if (mode === "read_only") return "plan";
+  return policy.allowCommands ? "auto" : "acceptEdits";
+}
+
+/** Deny rules for a command-enabled workspace: every publish command minus the workspace's allowPublish entries. */
+export function claudeDisallowedTools(
+  mode: AgentRunRequest["task"]["mode"],
+  policy: WorkspacePolicy = DEFAULT_WORKSPACE_POLICY
+): string[] {
+  if (claudePermissionMode(mode, policy) !== "auto") return [];
+  return PUBLISH_COMMANDS.filter((command) => !policy.allowPublish.includes(command)).map(
+    (command) => `Bash(${command}:*)`
+  );
+}
+
+export function claudePermissionAudit(
+  mode: AgentRunRequest["task"]["mode"],
+  policy: WorkspacePolicy = DEFAULT_WORKSPACE_POLICY
+): TaskAudit {
+  const permissionMode = claudePermissionMode(mode, policy);
+  return {
+    permissionMode,
+    allowCommands: permissionMode === "auto",
+    allowedPublish: permissionMode === "auto" ? [...policy.allowPublish] : [],
+    disallowedTools: claudeDisallowedTools(mode, policy)
+  };
+}
+
+export function claudeCliArgs(
+  mode: AgentRunRequest["task"]["mode"],
+  maxTurns = 30,
+  model?: string,
+  policy: WorkspacePolicy = DEFAULT_WORKSPACE_POLICY
+): string[] {
+  const args = [
+    "-p",
+    "--output-format",
+    "json",
+    "--no-session-persistence",
+    "--permission-mode",
+    claudePermissionMode(mode, policy),
+    "--permission-prompts",
+    "none"
+  ];
+  const denied = claudeDisallowedTools(mode, policy);
+  // --disallowedTools is variadic; each rule is its own argv element and the next flag ends the list.
+  if (denied.length > 0) args.push("--disallowedTools", ...denied);
+  args.push("--max-turns", String(maxTurns));
+  if (model) args.push("--model", model);
+  return args;
+}
+
+/** Denied tool calls from a Claude JSON result; empty when stdout is not a result object. */
+export function claudeDeniedToolCalls(stdout: string): { tool: string; input: string }[] {
+  let parsed: ClaudeJsonResult;
+  try {
+    parsed = JSON.parse(stdout) as ClaudeJsonResult;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed?.permission_denials)) return [];
+  return parsed.permission_denials.slice(0, 50).map((denial) => ({
+    tool: String(denial?.tool_name ?? "unknown"),
+    input: JSON.stringify(denial?.tool_input ?? null).slice(0, 300)
+  }));
 }
 
 export function claudeFailureDetail(stdout: string, stderr: string): string {
@@ -55,19 +138,17 @@ export class ClaudeCliAdapter implements AgentAdapter {
     };
   }
 
+  public permissionAudit(request: AgentRunRequest): TaskAudit {
+    return claudePermissionAudit(request.task.mode, request.workspacePolicy);
+  }
+
   public async run(request: AgentRunRequest): Promise<AgentRunResult> {
-    const permissionMode = request.task.mode === "read_only" ? "plan" : "acceptEdits";
-    const args = [
-      "-p",
-      "--output-format",
-      "json",
-      "--no-session-persistence",
-      "--permission-mode",
-      permissionMode,
-      "--max-turns",
-      String(this.config.maxTurns ?? 30)
-    ];
-    if (this.config.model) args.push("--model", this.config.model);
+    const args = claudeCliArgs(
+      request.task.mode,
+      this.config.maxTurns ?? 30,
+      this.config.model,
+      request.workspacePolicy
+    );
 
     const completed = await runCommand({
       command: this.config.command,
@@ -79,8 +160,9 @@ export class ClaudeCliAdapter implements AgentAdapter {
       env: workerEnvironment("claude")
     });
     if (completed.exitCode !== 0) {
-      throw new Error(
-        `Claude Code exited with ${completed.exitCode}: ${claudeFailureDetail(completed.stdout, completed.stderr)}`
+      throw new AgentRunError(
+        `Claude Code exited with ${completed.exitCode}: ${claudeFailureDetail(completed.stdout, completed.stderr)}`,
+        claudeDeniedToolCalls(completed.stdout)
       );
     }
 
@@ -90,8 +172,12 @@ export class ClaudeCliAdapter implements AgentAdapter {
     } catch {
       throw new Error(`Claude Code returned invalid JSON: ${completed.stdout.slice(0, 500)}`);
     }
-    if (parsed.is_error) throw new Error(parsed.result ?? "Claude Code reported an error.");
+    const deniedToolCalls = claudeDeniedToolCalls(completed.stdout);
+    if (parsed.is_error) {
+      throw new AgentRunError(parsed.result ?? "Claude Code reported an error.", deniedToolCalls);
+    }
     return {
+      ...(deniedToolCalls.length > 0 ? { deniedToolCalls } : {}),
       output: parsed.result?.trim() || "Claude Code completed without a text result.",
       metadata: {
         ...(parsed.session_id ? { sessionId: parsed.session_id } : {}),
